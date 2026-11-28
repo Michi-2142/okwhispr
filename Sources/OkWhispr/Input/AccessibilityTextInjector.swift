@@ -4,8 +4,9 @@ import AppKit
 
 /// Direct text insertion via macOS Accessibility API.
 ///
-/// Tries to set the value of the currently focused AXTextField / AXTextArea
-/// without touching the pasteboard. Requires Accessibility permission.
+/// Inserts text at the cursor of the currently focused AXTextField /
+/// AXTextArea (replacing only the current selection) without touching the
+/// pasteboard. Requires Accessibility permission.
 /// Returns true on success, false if the element is not suitable or the set
 /// operation fails.
 enum AccessibilityTextInjector {
@@ -40,15 +41,47 @@ enum AccessibilityTextInjector {
             return false
         }
 
-        let allowedRoles: Set<String> = ["AXTextField", "AXTextArea", "AXSecureTextField"]
+        // Secure text fields are left to the pasteboard fallback: they do not
+        // expose their value, so the insertion cannot be verified.
+        let allowedRoles: Set<String> = ["AXTextField", "AXTextArea"]
         guard allowedRoles.contains(role) else {
             AppLogger.log("AccessibilityTextInjector: role \(role) not injectable")
             return false
         }
 
-        let setResult = AXUIElementSetAttributeValue(element, kAXValueAttribute as CFString, text as CFTypeRef)
-        let success = setResult == .success
-        AppLogger.log("AccessibilityTextInjector: role=\(role) setResult=\(setResult.rawValue) success=\(success)")
-        return success
+        // Insert at the cursor by replacing the current selection. Setting
+        // kAXValueAttribute would replace the whole content of the field.
+        var settable: DarwinBoolean = false
+        guard AXUIElementIsAttributeSettable(element, kAXSelectedTextAttribute as CFString, &settable) == .success,
+              settable.boolValue else {
+            AppLogger.log("AccessibilityTextInjector: role=\(role) selected text not settable")
+            return false
+        }
+
+        let before = currentValue(of: element)
+        let setResult = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
+        guard setResult == .success else {
+            AppLogger.log("AccessibilityTextInjector: role=\(role) setResult=\(setResult.rawValue)")
+            return false
+        }
+
+        // Some apps report success without changing anything. If the value is
+        // readable and did not change, nothing was inserted, so the caller can
+        // safely fall back to Cmd-V without risking a double insertion.
+        if let before, let after = currentValue(of: element), before == after {
+            AppLogger.log("AccessibilityTextInjector: role=\(role) reported success but value unchanged")
+            return false
+        }
+
+        AppLogger.log("AccessibilityTextInjector: role=\(role) inserted at cursor")
+        return true
+    }
+
+    private static func currentValue(of element: AXUIElement) -> String? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXValueAttribute as CFString, &value) == .success else {
+            return nil
+        }
+        return value as? String
     }
 }
