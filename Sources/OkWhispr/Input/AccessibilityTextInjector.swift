@@ -31,6 +31,10 @@ enum AccessibilityTextInjector {
             AppLogger.log("AccessibilityTextInjector: could not get focused element, result=\(focusedResult.rawValue)")
             return false
         }
+        guard CFGetTypeID(raw) == AXUIElementGetTypeID() else {
+            AppLogger.log("AccessibilityTextInjector: focused element is not an AXUIElement")
+            return false
+        }
         let element = raw as! AXUIElement
 
         // Determine role
