@@ -41,11 +41,20 @@ enum AccessibilityTextInjector {
             return false
         }
 
-        // Secure text fields are left to the pasteboard fallback: they do not
-        // expose their value, so the insertion cannot be verified.
         let allowedRoles: Set<String> = ["AXTextField", "AXTextArea"]
         guard allowedRoles.contains(role) else {
             AppLogger.log("AccessibilityTextInjector: role \(role) not injectable")
+            return false
+        }
+
+        // Secure text fields are left to the pasteboard fallback: they do not
+        // expose their value, so the insertion cannot be verified. They report
+        // role AXTextField, so the subrole has to be checked.
+        var subroleValue: AnyObject?
+        if AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subroleValue) == .success,
+           let subrole = subroleValue as? String,
+           subrole == (kAXSecureTextFieldSubrole as String) {
+            AppLogger.log("AccessibilityTextInjector: secure text field, using fallback")
             return false
         }
 
@@ -58,23 +67,44 @@ enum AccessibilityTextInjector {
             return false
         }
 
-        let before = currentValue(of: element)
+        // Only use AX insertion when the result can be verified. Without a
+        // readable value, an app that falsely reports success would silently
+        // drop the transcript.
+        guard let before = currentValue(of: element) else {
+            AppLogger.log("AccessibilityTextInjector: role=\(role) value not readable, using fallback")
+            return false
+        }
+
         let setResult = AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute as CFString, text as CFTypeRef)
         guard setResult == .success else {
             AppLogger.log("AccessibilityTextInjector: role=\(role) setResult=\(setResult.rawValue)")
             return false
         }
 
-        // Some apps report success without changing anything. If the value is
-        // readable and did not change, nothing was inserted, so the caller can
-        // safely fall back to Cmd-V without risking a double insertion.
-        if let before, let after = currentValue(of: element), before == after {
-            AppLogger.log("AccessibilityTextInjector: role=\(role) reported success but value unchanged")
-            return false
+        // Some apps report success without changing anything, others (web
+        // views, Electron) apply the change asynchronously. Poll briefly so a
+        // late update is not mistaken for a failure, which would paste twice.
+        if waitForValueChange(of: element, from: before) {
+            AppLogger.log("AccessibilityTextInjector: role=\(role) inserted at cursor")
+            return true
         }
 
-        AppLogger.log("AccessibilityTextInjector: role=\(role) inserted at cursor")
-        return true
+        AppLogger.log("AccessibilityTextInjector: role=\(role) reported success but value unchanged")
+        return false
+    }
+
+    private static func waitForValueChange(of element: AXUIElement, from before: String) -> Bool {
+        let pollInterval: TimeInterval = 0.02
+        let maxAttempts = 5
+        for attempt in 0...maxAttempts {
+            if let after = currentValue(of: element), after != before {
+                return true
+            }
+            if attempt < maxAttempts {
+                Thread.sleep(forTimeInterval: pollInterval)
+            }
+        }
+        return false
     }
 
     private static func currentValue(of element: AXUIElement) -> String? {
